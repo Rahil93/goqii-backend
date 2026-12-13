@@ -161,3 +161,91 @@ Response format:
 ```
 
 ---
+
+## TASK 3
+```
+CREATE TABLE users (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    firstname VARCHAR(255) NOT NULL,
+    lastname VARCHAR(255) NOT NULL,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    password VARCHAR(255) NOT NULL,
+    refresh_token VARCHAR(100) NULL,
+    refresh_token_expires DATETIME DEFAULT CURRENT_TIMESTAMP,
+    created DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE TABLE roles (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(255) NOT NULL,
+    slug VARCHAR(255) NOT NULL,
+    description VARCHAR(255) NOT NULL,
+    created DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE TABLE tasks (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    title VARCHAR(255) NOT NULL,
+    description TEXT NULL,
+    status ENUM('todo', 'in-progress', 'done') DEFAULT 'todo',
+    priority ENUM('low', 'medium', 'high', 'urgent') DEFAULT 'medium',
+    due_date DATE NULL,
+    owner_id INT NOT NULL,
+    created DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_tasks_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_tasks_owner (owner_id),
+    INDEX idx_tasks_owner_status (owner_id, status)
+);
+
+CREATE user_role (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    user_id INT NULL,
+    role_id INT NULL.
+    CONSTRAINT fk_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_role_id FOREIGN KEY (role_id) REFERENCES roles(id) ON DELETE CASCADE
+)
+```
+## Optimized Query
+
+ 1. A user's tasks by status.
+
+ ```
+ SELECT id, title, description, status, priority, due_date, created
+ FROM tasks
+ WHERE owner_id = 1
+ AND status = 'todo'
+ ORDER BY created ASC
+ LIMIT 20
+ ```
+
+ 2. An admin's view of all tasks with owner info.
+
+ ```
+ SELECT t.id, t.title, t.status, t.priority, t.due_date, t.created,
+ u.id as owner_id, u.firstname, u.lastname, u.email
+ FROM tasks t
+ INNER JOIN users u ON u.id = t.owner_id
+ ORDER BY T.created DESC
+ LIMIT 20;
+ ```
+
+ 3. Task counts per user
+
+ ```
+ SELECT u.id, u.firstname, u.lastname,
+ COUNT(t.id) AS total_tasks,
+ COALESCE(SUM(t.status = 'todo'), 0) AS todo_tasks,
+ COALESCE(SUM(t.status = 'in-progress'),0) AS in_progress_tasks,
+ COALESCE(SUM(t.status = 'done'),0) AS completed_tasks
+FROM users u
+LEFT JOIN tasks t
+    ON t.owner_id = u.id
+GROUP BY
+    u.id,
+    u.firstname,
+    u.lastname
+ORDER BY total_tasks DESC;
+ ```
