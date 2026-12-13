@@ -31,19 +31,19 @@ I built the assignment on **CakePHP 5.4** (PHP >= 8.2; developed and tested on *
 
 ## Environment Variables
 
-Create a .env file in the project root.
+Create a config/.env file in the project root. Plz check the config/.env.example
 
 ```env
-APP_NAME=GOQII
-APP_ENV=development
-DEBUG=true
+export APP_NAME=GOQII
+export APP_ENV=development
+export DEBUG=true
 
-DB_HOST=localhost
-DB_PORT=3306
-DB_NAME=goqii
-DB_USER=root
-DB_PASSWORD=
-JWT_SECRET=
+export DB_HOST=localhost
+export DB_PORT=3306
+export DB_NAME=goqii
+export DB_USER=root
+export DB_PASSWORD=
+export JWT_SECRET=
 ```
 ---
 
