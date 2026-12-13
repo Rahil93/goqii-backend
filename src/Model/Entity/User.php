@@ -21,5 +21,7 @@ class User extends Entity
 
     protected array $_hidden = [
         'password',
+        'refresh_token',
+        'refresh_token_expires',
     ];
 }

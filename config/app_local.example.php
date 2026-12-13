@@ -39,7 +39,7 @@ return [
      * - refreshTtl - Refresh token lifetime in seconds (2592000 = 30 days).
      */
     'Jwt' => [
-        'secret' => env('JWT_SECRET', '__JWT_SECRET__'),
+        'secret' => env('JWT_SECRET'),
         'algorithm' => 'HS256',
         'ttl' => 86400,
         'refreshTtl' => 2592000,

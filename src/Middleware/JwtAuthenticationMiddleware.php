@@ -18,6 +18,8 @@ use UnexpectedValueException;
 /**
  * Verifies the `Authorization: Bearer <jwt>` header.
  *
+ * The token must also belong to the user's current session: its `sid` claim
+ * must match the refresh token stored on the users row (cleared on logout).
  * On success the authenticated user (with Roles) is attached to the request
  * as the `identity` attribute and the decoded claims as `jwt`.
  * Routes listed in `Permissions.public` are skipped.
@@ -43,21 +45,13 @@ class JwtAuthenticationMiddleware implements MiddlewareInterface
             return $this->unauthorized('Authentication token is missing');
         }
 
+        $jwt = new JwtService();
         try {
-            $claims = (new JwtService())->decode($matches[1]);
+            $claims = $jwt->decode($matches[1]);
         } catch (ExpiredException) {
             return $this->unauthorized('Token has expired');
         } catch (UnexpectedValueException | DomainException | InvalidArgumentException) {
             return $this->unauthorized('Invalid token');
-        }
-
-        if (!isset($claims->jti) || !is_string($claims->jti) || $claims->jti === '') {
-            return $this->unauthorized('Invalid token');
-        }
-        /** @var \App\Model\Table\RevokedTokensTable $revokedTokens */
-        $revokedTokens = $this->fetchTable('RevokedTokens');
-        if ($revokedTokens->isRevoked($claims->jti)) {
-            return $this->unauthorized('Token has been revoked');
         }
 
         $userId = isset($claims->sub) && ctype_digit((string)$claims->sub) ? (int)$claims->sub : null;
@@ -68,6 +62,11 @@ class JwtAuthenticationMiddleware implements MiddlewareInterface
 
         if (!$user instanceof User) {
             return $this->unauthorized('Invalid token');
+        }
+
+        // Logged out, or replaced by a newer login/refresh.
+        if (!$jwt->isSessionActive($user, $claims)) {
+            return $this->unauthorized('Session has ended, please log in again');
         }
 
         return $handler->handle(

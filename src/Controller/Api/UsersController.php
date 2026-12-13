@@ -6,6 +6,9 @@ namespace App\Controller\Api;
 use App\Model\Entity\User;
 use App\Service\JwtService;
 use Cake\Http\Response;
+use DomainException;
+use InvalidArgumentException;
+use UnexpectedValueException;
 
 /**
  * Users REST API
@@ -187,6 +190,9 @@ class UsersController extends ApiController
         }
 
         $pair = (new JwtService())->issuePair($user);
+        if ($pair === null) {
+            return $this->json(['success' => false, 'message' => 'Invalid email or password'], 401);
+        }
 
         return $this->tokenResponse('Login successful', $user, $pair);
     }
@@ -194,11 +200,13 @@ class UsersController extends ApiController
     /**
      * Exchange a refresh token for a new access token and refresh token.
      *
-     * Refresh tokens are single-use: the presented one is revoked. Presenting
-     * an already-rotated token again (likely stolen) revokes all of the user's
-     * refresh tokens.
+     * Call this when the access token has expired. Each user has one refresh
+     * token, stored on their row. A matching token is replaced by a new one
+     * (single use). If it is missing, expired or wrong, the stored token is
+     * cleared, which logs the user out.
      *
      * POST /api/users/refresh
+     * Header: Authorization: Bearer <access token, may be expired>
      * Body: {"refresh_token": ""}
      *
      * @return \Cake\Http\Response
@@ -216,46 +224,51 @@ class UsersController extends ApiController
             ], 422);
         }
 
-        /** @var \App\Model\Table\RefreshTokensTable $refreshTokens */
-        $refreshTokens = $this->fetchTable('RefreshTokens');
-        $row = $refreshTokens->findByToken(trim($token));
-
-        if ($row === null || $row->isExpired()) {
-            return $this->json(['success' => false, 'message' => 'Invalid or expired refresh token'], 401);
+        // The (possibly expired) access token identifies the user. Its signature
+        // must be valid; only the expiry is ignored.
+        $header = $this->request->getHeaderLine('Authorization');
+        if (!preg_match('/^Bearer\s+(\S+)$/i', $header, $matches)) {
+            return $this->json(['success' => false, 'message' => 'Authentication token is missing'], 401);
         }
 
-        if ($row->revoked_at !== null) {
-            if ($row->replaced_by_id !== null) {
-                $refreshTokens->revokeAllForUser($row->user_id);
-            }
-
-            return $this->json(['success' => false, 'message' => 'Refresh token has been revoked'], 401);
+        $jwt = new JwtService();
+        try {
+            $claims = $jwt->decodeAllowExpired($matches[1]);
+        } catch (UnexpectedValueException | DomainException | InvalidArgumentException) {
+            return $this->json(['success' => false, 'message' => 'Invalid token'], 401);
         }
 
+        $userId = isset($claims->sub) && ctype_digit((string)$claims->sub) ? (int)$claims->sub : null;
         /** @var \App\Model\Entity\User|null $user */
-        $user = $this->fetchTable('Users')->find()
+        $user = $userId === null ? null : $this->fetchTable('Users')->find()
             ->contain(['Roles'])
-            ->where(['Users.id' => $row->user_id])
+            ->where(['Users.id' => $userId])
             ->first();
         if ($user === null) {
-            return $this->json(['success' => false, 'message' => 'Invalid or expired refresh token'], 401);
+            return $this->json(['success' => false, 'message' => 'Invalid token'], 401);
         }
 
-        $pair = $refreshTokens->getConnection()->transactional(function () use ($refreshTokens, $row, $user) {
-            // Lost a race with a concurrent refresh using the same token.
-            if (!$refreshTokens->revokeIfActive($row->id)) {
-                return null;
-            }
-            $pair = (new JwtService())->issuePair($user);
-            $refreshTokens->markReplaced($row->id, $pair['refresh_token_id']);
+        // Missing, expired, wrong, already-used or from another session:
+        // end the user's session.
+        if (!$jwt->isSessionActive($user, $claims) || !$jwt->isValidRefreshToken($user, trim($token))) {
+            $jwt->clearRefreshToken($user->id);
 
-            return $pair;
-        });
+            return $this->json([
+                'success' => false,
+                'message' => 'Invalid or expired refresh token, please log in again',
+            ], 401);
+        }
 
+        // Rotate only if the stored token is still the one just checked, so two
+        // concurrent refreshes with the same token can't both succeed.
+        $pair = $jwt->issuePair($user, (string)$user->refresh_token);
         if ($pair === null) {
-            $refreshTokens->revokeAllForUser($row->user_id);
+            $jwt->clearRefreshToken($user->id);
 
-            return $this->json(['success' => false, 'message' => 'Refresh token has been revoked'], 401);
+            return $this->json([
+                'success' => false,
+                'message' => 'Invalid or expired refresh token, please log in again',
+            ], 401);
         }
 
         return $this->tokenResponse('Token refreshed successfully', $user, $pair);
@@ -290,7 +303,8 @@ class UsersController extends ApiController
     }
 
     /**
-     * Log out by revoking the presented token until it expires.
+     * Log out by clearing the user's refresh token. Access tokens issued with
+     * it stop working immediately (JwtAuthenticationMiddleware checks it).
      *
      * POST /api/users/logout
      * Header: Authorization: Bearer <token>
@@ -303,19 +317,7 @@ class UsersController extends ApiController
 
         /** @var \App\Model\Entity\User $user */
         $user = $this->request->getAttribute('identity');
-        /** @var object{jti: string, exp: int} $claims */
-        $claims = $this->request->getAttribute('jwt');
-
-        /** @var \App\Model\Table\RevokedTokensTable $revokedTokens */
-        $revokedTokens = $this->fetchTable('RevokedTokens');
-        $revokedTokens->revoke((string)$claims->jti, $user->id, (int)$claims->exp);
-
-        // Also revoke the refresh token issued with this access token.
-        if (isset($claims->sid) && is_numeric($claims->sid)) {
-            /** @var \App\Model\Table\RefreshTokensTable $refreshTokens */
-            $refreshTokens = $this->fetchTable('RefreshTokens');
-            $refreshTokens->revokeForUser((int)$claims->sid, $user->id);
-        }
+        (new JwtService())->clearRefreshToken($user->id);
 
         return $this->json([
             'success' => true,
